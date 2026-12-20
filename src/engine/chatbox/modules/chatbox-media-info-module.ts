@@ -5,6 +5,8 @@ import { net } from "electron";
 import { cacheData } from "../../persistence/cache";
 import type { MediaCommand, MediaInfo } from "$shared/native-types";
 import { AppModule } from "$shared/chatbox/module-base";
+import { engineConfig } from "../../runtime/config";
+import { findSyncedLyrics, type LrclibTrack } from "./media/lrclib";
 
 const MEDIA_COMMANDS: Record<string, MediaCommand> = {
   toggle: "toggle-play-pause",
@@ -22,31 +24,52 @@ interface LyricData {
   }[]
 }
 
-interface LrclibRecord {
-  duration?: number | null;
-  instrumental?: boolean;
-  syncedLyrics?: string | null;
-  plainLyrics?: string | null;
+interface LyricsCacheEntry {
+  at: number;
+  data: LyricData | null;
+  /** The lookup that produced a miss. See LYRIC_LOOKUP_VERSION. */
+  v?: number;
 }
 
-type LyricsCache = Record<string, { at: number; data: LyricData | null }>;
+type LyricsCache = Record<string, LyricsCacheEntry>;
 
 const LRCLIB_HEADERS = {
   // LRCLIB's identification header, in the X- variant it accepts from browsers too.
-  "X-User-Agent": "ADVOSC v0.0.7 (https://github.com/thearmagan/advosc)"
+  "X-User-Agent": `ADVOSC v${engineConfig.version} (https://github.com/thearmagan/advosc)`
 };
+const LRCLIB_TIMEOUT = 1000 * 15;
 
 const LYRICS_CACHE_KEY = "LyricsCache";
 const LYRICS_CACHE_TTL = 1000 * 60 * 60 * 24 * 2;
+// Misses expire sooner, since people keep adding songs to LRCLIB.
+const LYRICS_MISS_TTL = 1000 * 60 * 60 * 6;
+// Raise this when the lookup gets better at finding songs, so misses cached by an
+// older build are looked up again.
+const LYRIC_LOOKUP_VERSION = 2;
 // LRCLIB returns the whole LRC file as one string. It's parsed down to the
 // fields below before caching, which keeps the cache file small.
 const LYRICS_CACHE_MAX_ENTRIES = 150;
 // How long the last line of a song stays on screen when the track duration is
 // unknown.
 const LYRIC_LAST_LINE_DURATION = 8;
-// How far a search result's duration may be off the playing track, in seconds.
-const LYRIC_SEARCH_DURATION_TOLERANCE = 5;
 const LYRIC_RETRY_DELAY = 1000 * 30;
+
+function isFreshEntry(entry: LyricsCacheEntry | undefined, now: number): entry is LyricsCacheEntry {
+  if (!entry || typeof entry.at !== "number") return false;
+  if (entry.data) return now - entry.at <= LYRICS_CACHE_TTL;
+  return entry.v === LYRIC_LOOKUP_VERSION && now - entry.at <= LYRICS_MISS_TTL;
+}
+
+/** Throws on rate limits and server errors, so those get retried and never cached. */
+async function requestLrclib(path: string, params: Record<string, string>): Promise<unknown> {
+  const res = await net.fetch(
+    `https://lrclib.net/api/${path}?${new URLSearchParams(params).toString()}`,
+    { headers: LRCLIB_HEADERS, signal: AbortSignal.timeout(LRCLIB_TIMEOUT) }
+  );
+  if (res.ok) return await res.json();
+  if (res.status === 404 || res.status === 400) return null;
+  throw new Error(`LRCLIB answered ${res.status}`);
+}
 
 export class MediaInfoModule extends AppModule {
   lastMediaInfo: MediaInfo | null = null;
@@ -77,10 +100,7 @@ export class MediaInfoModule extends AppModule {
     const cache = this.readLyricsCache();
     const now = Date.now();
     for (const key in cache) {
-      const entry = cache[key];
-      if (!entry || typeof entry.at !== "number" || now - entry.at > LYRICS_CACHE_TTL) {
-        delete cache[key];
-      }
+      if (!isFreshEntry(cache[key], now)) delete cache[key];
     }
     this.writeLyricsCache(cache);
   }
@@ -138,7 +158,12 @@ export class MediaInfoModule extends AppModule {
 
     const { title, artist, album, duration } = this.lastMediaInfo;
 
-    const fetchPromise = this.fetchLyrics(title!, artist!, duration! / 1000, album || undefined).then((result) => {
+    const fetchPromise = this.fetchLyrics({
+      title: title!,
+      artist: artist!,
+      album: album || undefined,
+      duration: duration! / 1000,
+    }).then((result) => {
       // Only apply if the user is still on the same track.
       const stillCurrent = this.lastMediaInfo ? this.getLyricKey(this.lastMediaInfo) === cacheKey : false;
       if (result && stillCurrent) {
@@ -212,84 +237,27 @@ export class MediaInfoModule extends AppModule {
     return lines.filter(l => l.text.length > 0);
   }
 
-  /**
-   * Fallback for when the exact lookup misses. Returns the LRC of the synced
-   * result whose duration is closest to the track, within a few seconds.
-   */
-  async searchLyrics(trackName: string, artistName: string, duration: number): Promise<string | null> {
-    const res = await net.fetch(
-      `https://lrclib.net/api/search?${new URLSearchParams({
-        track_name: trackName,
-        artist_name: artistName,
-      }).toString()}`,
-      { headers: LRCLIB_HEADERS }
-    );
-    if (!res.ok) return null;
-
-    let results: LrclibRecord[] = [];
-    try {
-      const json = await res.json();
-      if (Array.isArray(json)) results = json as LrclibRecord[];
-    } catch (error) {
-      console.error("Lyric search parse error:", error);
-      return null;
-    }
-
-    const best = results
-      .filter(r => r?.syncedLyrics && typeof r.duration === "number")
-      .map(r => ({ record: r, delta: Math.abs((r.duration as number) - duration) }))
-      .sort((a, b) => a.delta - b.delta)[0];
-
-    if (!best || best.delta > LYRIC_SEARCH_DURATION_TOLERANCE) return null;
-    return best.record.syncedLyrics || null;
-  }
-
-  async fetchLyrics(trackName: string, artistName: string, duration: number, albumName?: string): Promise<LyricData | null> {
-    const cacheKey = encodeURIComponent(`${trackName};${artistName};${duration.toFixed(2)}`);
+  async fetchLyrics(track: LrclibTrack): Promise<LyricData | null> {
+    const { title, artist, duration } = track;
+    const cacheKey = encodeURIComponent(`${title};${artist};${duration.toFixed(2)}`);
     const cached = this.readLyricsCache()[cacheKey];
-    if (cached && typeof cached.at === "number" && Date.now() - cached.at <= LYRICS_CACHE_TTL) {
-      return cached.data || null;
-    }
+    if (isFreshEntry(cached, Date.now())) return cached.data || null;
 
-    const query: Record<string, string> = {
-      artist_name: artistName,
-      track_name: trackName,
-      duration: Math.round(duration).toString(),
-    };
-    if (albumName) query.album_name = albumName;
-
-    const res = await net.fetch(
-      `https://lrclib.net/api/get?${new URLSearchParams(query).toString()}`,
-      { headers: LRCLIB_HEADERS }
-    );
-
-    let synced: string | null = null;
-    if (res.ok) {
-      try {
-        const json = await res.json() as LrclibRecord;
-        synced = json?.syncedLyrics || null;
-      } catch (error) {
-        console.error("Lyric parse error:", error);
-      }
-    } else if (res.status >= 500 || res.status === 429) {
-      // Transient server-side failure — don't poison the cache with a miss.
-      return null;
-    } else {
-      // /api/get only answers on an exact track/artist/album match with the
-      // duration within a couple of seconds, so a 404 is common. Search instead
-      // and pick the closest result.
-      synced = await this.searchLyrics(trackName, artistName, duration);
-    }
+    // A failed request throws out of here before anything is cached.
+    const { synced, via } = await findSyncedLyrics(track, requestLrclib);
 
     let data: LyricData | null = null;
     if (synced) {
       const lines = this.parseLrc(synced, duration);
       if (lines.length) data = { lyrics: lines };
     }
+    console.log(`Lyrics for "${title}" by "${artist}" (${Math.round(duration)} s): ${data ? "found" : "not found"}, ${via}.`);
 
     // Re-read the cache: another fetch may have written to it while awaiting.
     const cache = this.readLyricsCache();
-    cache[cacheKey] = { at: Date.now(), data };
+    cache[cacheKey] = data
+      ? { at: Date.now(), data }
+      : { at: Date.now(), data: null, v: LYRIC_LOOKUP_VERSION };
     this.writeLyricsCache(cache);
     return data;
   }

@@ -15,7 +15,9 @@ Click one to see what it does.
 <details>
 <summary><strong>🎵 Media Info</strong> :: whatever you are listening to</summary>
 
-Reads Windows' own media session, so it works with Spotify, browsers, most players. Synced lyrics included when they exist.
+Reads Windows' own media session, so it works with Spotify, browsers, most players.
+
+Synced lyrics come from [LRCLIB](https://lrclib.net). It looks for the same title and artist with a duration within 20 seconds of yours. If LRCLIB doesn't have the song, `Lyric` stays empty.
 
 | Placeholder | Output | Description |
 |-------------|--------|-------------|
