@@ -54,7 +54,7 @@
 <Tooltip.Provider delayDuration={200} disableHoverableContent>
   <aside
     class={cn(
-      "flex shrink-0 flex-col border-r bg-black/95 transition-[width] duration-150",
+      "flex shrink-0 flex-col overflow-hidden border-r bg-black/95 transition-[width] duration-150",
       collapsed ? "w-12" : "w-[200px]",
     )}
   >
@@ -87,14 +87,15 @@
       </div>
     </nav>
 
+    <!-- Update progress and the restart button are full width, so the buttons wrap below them. -->
     <div
       class={cn(
         "flex shrink-0 items-center border-t p-2",
-        collapsed ? "flex-col gap-1" : "justify-between pl-3",
+        collapsed ? "flex-col gap-1" : "flex-wrap gap-y-2",
       )}
     >
       <UpdateStatus {collapsed} />
-      <div class={cn("flex items-center gap-0.5", collapsed && "flex-col")}>
+      <div class={cn("flex items-center gap-0.5", collapsed ? "flex-col" : "ml-auto")}>
       <Tooltip.Root>
         <Tooltip.Trigger>
           {#snippet child({ props })}

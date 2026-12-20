@@ -51,7 +51,7 @@
             <RotateCwIcon />
           </Button>
         {:else}
-          <Button {...props} size="sm" class="h-7 gap-1.5 px-2 text-xs" onclick={restartToUpdate}>
+          <Button {...props} size="sm" class="h-7 w-full gap-1.5 px-2 text-xs" onclick={restartToUpdate}>
             <RotateCwIcon class="size-3.5" />
             Restart to update
           </Button>
@@ -76,7 +76,7 @@
             </svg>
           </span>
         {:else}
-          <span {...props} class="flex min-w-0 flex-1 flex-col gap-1 pr-2" role="status">
+          <span {...props} class="flex w-full flex-col gap-1 px-1 pt-1" role="status">
             <span class="flex items-center gap-1.5 text-xs text-foreground/80">
               <ArrowDownToLineIcon class="size-3.5 shrink-0 text-primary" />
               <span class="truncate">Updating</span>
@@ -92,7 +92,7 @@
           </span>
         {/if}
       {:else}
-        <span {...props} class={cn("flex items-center gap-1", collapsed ? "text-[10px]" : "text-xs")}>
+        <span {...props} class={cn("flex items-center gap-1", collapsed ? "text-[10px]" : "pl-1 text-xs")}>
           <code class="text-white/50">v{version}</code>
           {#if update.status === "checking"}
             <LoaderCircleIcon class="size-3 animate-spin text-muted-foreground" />
